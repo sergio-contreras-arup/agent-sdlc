@@ -1,6 +1,6 @@
 # agent-sdlc
 
-Framework Python para orquestar Claude Code CLI en modo headless. Define workflows multi-paso en YAML con soporte para skills, agents y encadenamiento de resultados.
+Framework Python para orquestar Claude Code CLI en modo headless. Define workflows multi-paso en YAML con soporte para skills, agents, streaming en tiempo real y encadenamiento de resultados.
 
 ## Instalacion
 
@@ -13,8 +13,8 @@ Requiere Python 3.10+ y [Claude Code CLI](https://docs.anthropic.com/en/docs/cla
 ## Inicio rapido
 
 ```bash
-# Ejecutar un workflow
-agent-staff run workflows/code_review.yaml -v target_dir=src
+# Ejecutar un workflow sobre un proyecto
+agent-staff run workflows/code_review.yaml -C /ruta/al/proyecto -v target_dir=src
 
 # Ver los pasos de un workflow
 agent-staff list workflows/code_review.yaml
@@ -24,6 +24,9 @@ agent-staff prompt "Explica que hace este proyecto" --model sonnet
 
 # Dry-run (muestra comandos sin ejecutar)
 agent-staff run workflows/code_review.yaml --dry-run
+
+# Ejecutar sin streaming (modo silencioso)
+agent-staff run workflows/code_review.yaml --no-stream
 ```
 
 ## Estructura de un workflow YAML
@@ -38,6 +41,7 @@ variables:
 
 defaults:
   model: sonnet
+  cwd: /ruta/al/proyecto
   dangerously_skip_permissions: true
 
 steps:
@@ -96,6 +100,60 @@ Dentro de los prompts se pueden usar placeholders `{{nombre}}`:
 | `cwd` | string | null | Directorio de trabajo |
 | `on_error` | `fail` / `continue` / `skip` | `fail` | Que hacer si falla |
 | `dangerously_skip_permissions` | bool | null | Saltar confirmaciones de permisos |
+
+## Directorio de trabajo
+
+Hay 3 formas de ejecutar un workflow en el contexto de un proyecto concreto:
+
+```bash
+# Desde CLI (la mas practica)
+agent-staff run workflows/code_review.yaml -C /ruta/al/proyecto
+```
+
+```yaml
+# En el YAML como default (aplica a todos los steps)
+defaults:
+  cwd: /ruta/al/proyecto
+```
+
+```yaml
+# Por step (granular, para steps que operan en otro directorio)
+steps:
+  - name: analyze
+    cwd: /ruta/al/proyecto
+```
+
+La precedencia es: **step.cwd > CLI --cwd > defaults.cwd**. Esto permite apuntar todo el workflow a un proyecto pero tener steps puntuales en otro directorio.
+
+## Streaming en tiempo real
+
+Por defecto, la ejecucion muestra en tiempo real lo que Claude Code va haciendo en cada step:
+
+- Tool calls con iconos por herramienta (Read, Write, Edit, Bash, Grep, Agent...)
+- Texto del asistente mientras va escribiendo
+- Tiempo transcurrido y turn actual
+- Resumen de tool calls al finalizar cada step
+
+El panel se actualiza en vivo y se reemplaza por el resultado final al completar:
+
+```
+╭─ STEP 1/3  analyze ──────────────────────────────────────────────────────────╮
+│  ▶ Running…  12.3s  turn 3                                                   │
+│                                                                              │
+│    📄 Read  agent_staff/models.py                                            │
+│    🔍 Grep  class.*Def                                                       │
+│    📄 Read  agent_staff/engine.py                                            │
+│    💻 Bash  python -m pytest tests/                                          │
+│                                                                              │
+│    El codigo sigue un patron limpio de separacion de modelos...              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+Para desactivar el streaming:
+
+```bash
+agent-staff run workflows/code_review.yaml --no-stream
+```
 
 ## Skills
 
@@ -304,19 +362,22 @@ steps:
 ```
 
 ```bash
-agent-staff run workflows/explore_and_commit.yaml -v target_dir=src/agent_staff
+# Ejecutar sobre un proyecto concreto
+agent-staff run workflows/explore_and_commit.yaml -C /ruta/al/proyecto -v target_dir=src
 ```
 
 ## Comandos CLI
 
 ### `agent-staff run <workflow.yaml>`
 
-Ejecuta un workflow completo.
+Ejecuta un workflow completo con streaming en tiempo real.
 
 ```
 Options:
   -v, --var KEY=VALUE   Variable (repetible)
+  -C, --cwd PATH        Directorio de trabajo para todos los steps
   --dry-run             Muestra comandos sin ejecutar
+  --no-stream           Desactiva streaming en vivo
 ```
 
 ### `agent-staff list <workflow.yaml>`
@@ -325,14 +386,15 @@ Muestra la estructura del workflow: variables, defaults, skills, agents y steps.
 
 ### `agent-staff prompt <texto>`
 
-Ejecuta un prompt suelto contra Claude Code.
+Ejecuta un prompt suelto contra Claude Code con streaming en vivo.
 
 ```
 Options:
-  -m, --model TEXT              Modelo a usar
-  --cwd TEXT                    Directorio de trabajo
-  --output-format TEXT          Formato de salida (default: json)
+  -m, --model TEXT                Modelo a usar
+  --cwd TEXT                      Directorio de trabajo
+  --output-format TEXT            Formato de salida (default: json)
   --dangerously-skip-permissions  Saltar permisos
+  --no-stream                     Desactiva streaming en vivo
 ```
 
 ## Uso programatico
@@ -340,13 +402,36 @@ Options:
 ```python
 from agent_staff import ClaudeRunner, WorkflowExecutor, load_workflow
 
-# Cargar y ejecutar un workflow
+# Cargar y ejecutar un workflow sobre un proyecto
 workflow = load_workflow("workflows/code_review.yaml")
 executor = WorkflowExecutor()
 results = executor.execute(workflow, variables={"target_dir": "src"})
 
 for r in results:
     print(r.success, r.result[:100])
+
+# Ejecutar con streaming y callbacks
+def on_start(step, idx):
+    print(f"Iniciando: {step.name} [{step.type.value}]")
+
+def on_end(step, result, idx):
+    print(f"Terminado: {step.name} -> {'OK' if result.success else 'FAIL'}")
+
+def on_stream(event, step, idx):
+    if event.get("type") == "assistant":
+        for block in event.get("message", {}).get("content", []):
+            if block.get("type") == "text":
+                print(f"  [{step.name}] {block['text'][:80]}")
+            elif block.get("type") == "tool_use":
+                print(f"  [{step.name}] -> {block['name']}")
+
+executor = WorkflowExecutor(
+    on_step_start=on_start,
+    on_step_end=on_end,
+    on_stream_event=on_stream,
+    streaming=True,
+)
+results = executor.execute(workflow)
 
 # Ejecutar un prompt suelto
 from agent_staff import StepConfig
@@ -355,21 +440,21 @@ runner = ClaudeRunner()
 config = StepConfig(
     prompt="Explica la arquitectura de este proyecto",
     model="sonnet",
+    cwd="/ruta/al/proyecto",
     allowed_tools=["Read", "Glob", "Grep"],
     dangerously_skip_permissions=True,
 )
+
+# Sin streaming
 result = runner.run(config)
 print(result.result)
 
-# Callbacks para monitorear ejecucion
-def on_start(step, idx):
-    print(f"Iniciando: {step.name} [{step.type.value}]")
+# Con streaming
+def on_event(event):
+    print(event.get("type", "?"))
 
-def on_end(step, result, idx):
-    print(f"Terminado: {step.name} -> {'OK' if result.success else 'FAIL'}")
-
-executor = WorkflowExecutor(on_step_start=on_start, on_step_end=on_end)
-results = executor.execute(workflow)
+result = runner.run_streaming(config, on_event=on_event)
+print(result.result)
 ```
 
 ## Politicas de error

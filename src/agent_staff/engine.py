@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
-from typing import Iterator
+from typing import Callable, Iterator
 
 from agent_staff.models import AgentDef, SkillDef, StepConfig, StepResult
 
@@ -126,7 +126,10 @@ class ClaudeRunner:
 
     def stream(self, config: StepConfig, session_id: str | None = None) -> Iterator[dict]:
         """Run ``claude -p`` with streaming, yielding parsed JSON lines."""
-        stream_config = config.model_copy(update={"output_format": "stream-json"})
+        stream_config = config.model_copy(update={
+            "output_format": "stream-json",
+            "verbose": True,
+        })
         args = self.build_args(stream_config, session_id)
         cwd = config.cwd or None
 
@@ -149,6 +152,82 @@ class ClaudeRunner:
                 yield {"type": "raw", "content": line}
 
         proc.wait()
+
+    def run_streaming(
+        self,
+        config: StepConfig,
+        session_id: str | None = None,
+        on_event: Callable[[dict], None] | None = None,
+    ) -> StepResult:
+        """Run ``claude -p`` with streaming, calling *on_event* for each JSON
+        line, and return the final parsed :class:`StepResult`.
+
+        Events from ``stream-json`` typically include:
+
+        - ``{"type": "assistant", "message": {...}}`` — assistant turn with text/tool_use
+        - ``{"type": "tool_use", ...}`` / ``{"type": "tool_result", ...}``
+        - ``{"type": "result", "result": "...", "session_id": "...", ...}`` — final
+        """
+        stream_config = config.model_copy(update={
+            "output_format": "stream-json",
+            "verbose": True,
+        })
+        args = self.build_args(stream_config, session_id)
+        cwd = config.cwd or None
+
+        start = time.monotonic()
+
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=cwd,
+        )
+
+        final_event: dict | None = None
+
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                event = json.loads(raw_line)
+            except json.JSONDecodeError:
+                event = {"type": "raw", "content": raw_line}
+
+            if on_event:
+                on_event(event)
+
+            # The last "result" event carries the final data
+            if isinstance(event, dict) and event.get("type") == "result":
+                final_event = event
+
+        proc.wait()
+        duration_ms = (time.monotonic() - start) * 1000
+
+        if final_event:
+            return StepResult(
+                success=not final_event.get("is_error", False),
+                result=final_event.get("result", ""),
+                session_id=final_event.get("session_id", ""),
+                cost_usd=final_event.get("cost_usd"),
+                duration_ms=final_event.get("duration_ms", duration_ms),
+                num_turns=final_event.get("num_turns"),
+                is_error=final_event.get("is_error", False),
+                raw=final_event,
+            )
+
+        # Fallback: no result event received
+        stderr = proc.stderr.read() if proc.stderr else ""
+        return StepResult(
+            success=proc.returncode == 0,
+            result=stderr.strip() if stderr else "",
+            is_error=proc.returncode != 0,
+            duration_ms=duration_ms,
+            raw={"returncode": proc.returncode, "stderr": stderr},
+        )
 
     def dry_run(self, config: StepConfig, session_id: str | None = None) -> str:
         """Return the command that *would* be executed, without running it."""

@@ -49,10 +49,14 @@ class WorkflowExecutor:
         runner: ClaudeRunner | None = None,
         on_step_start: Callable[[StepDef, int], None] | None = None,
         on_step_end: Callable[[StepDef, StepResult, int], None] | None = None,
+        on_stream_event: Callable[[dict, StepDef, int], None] | None = None,
+        streaming: bool = False,
     ) -> None:
         self.runner = runner or ClaudeRunner()
         self.on_step_start = on_step_start
         self.on_step_end = on_step_end
+        self.on_stream_event = on_stream_event
+        self.streaming = streaming
 
     def _resolve_prompt(
         self,
@@ -177,6 +181,16 @@ class WorkflowExecutor:
             if dry_run:
                 cmd = self.runner.dry_run(config, session_id)
                 result = StepResult(success=True, result=cmd)
+            elif self.streaming:
+                _step = step
+                _idx = idx
+                _cb = self.on_stream_event
+
+                def _on_event(event: dict) -> None:
+                    if _cb:
+                        _cb(event, _step, _idx)
+
+                result = self.runner.run_streaming(config, session_id, on_event=_on_event)
             else:
                 result = self.runner.run(config, session_id)
 
