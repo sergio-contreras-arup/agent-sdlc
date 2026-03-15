@@ -1,0 +1,72 @@
+name: explore-and-commit
+description: "Explora el código, genera documentación y hace commit — demo de skills y agents"
+variables:
+  target_dir: "src"
+  focus: "arquitectura general"
+defaults:
+  model: sonnet
+  dangerously_skip_permissions: true
+
+skills:
+  review:
+    name: review
+    description: "Revisión de código enfocada"
+    prompt: |
+      Revisa el código en {{target_dir}} enfocándote en: {{focus}}.
+      Identifica patrones, problemas y oportunidades de mejora.
+    allowed_tools:
+      - Read
+      - Glob
+      - Grep
+    max_turns: 8
+
+agents:
+  explorer:
+    name: explorer
+    description: "Explorador de codebase"
+    agent_type: Explore
+    model: haiku
+    max_turns: 10
+  planner:
+    name: planner
+    description: "Planificador de implementación"
+    agent_type: Plan
+    max_turns: 8
+
+steps:
+  # Step 1: Usa un agent tipo Explore para mapear el codebase
+  - name: map-codebase
+    type: agent
+    agent: explorer
+    prompt: |
+      Encuentra todos los archivos clave en {{target_dir}}.
+      Identifica los módulos principales, entry points, y dependencias entre ellos.
+    max_turns: 10
+
+  # Step 2: Usa un skill personalizado definido arriba
+  - name: review-code
+    type: skill
+    skill: review
+    continue_session: true
+
+  # Step 3: Usa un agent tipo Plan para proponer mejoras
+  - name: plan-improvements
+    type: agent
+    agent: planner
+    prompt: |
+      Con base en la exploración y revisión previas, crea un plan de mejora:
+
+      Exploración: {{step_map-codebase_result}}
+      Revisión: {{step_review-code_result}}
+
+      El plan debe incluir pasos concretos priorizados por impacto.
+
+  # Step 4: Invoca el skill built-in /commit de Claude Code
+  - name: commit-docs
+    type: skill
+    skill: commit
+    skill_args: "-m 'docs: add architecture notes from automated review'"
+    prompt: |
+      Si se generaron archivos de documentación en los pasos anteriores,
+      haz commit de esos cambios.
+    on_error: continue

@@ -1,0 +1,40 @@
+name: code-review
+description: "Revisión de código multi-paso: análisis, hallazgos y resumen"
+variables:
+  target_dir: "."
+defaults:
+  model: sonnet
+  dangerously_skip_permissions: true
+steps:
+  - name: analyze
+    prompt: |
+      Analiza el código en {{target_dir}} buscando:
+      - Bugs potenciales
+      - Problemas de seguridad
+      - Code smells y deuda técnica
+      - Oportunidades de mejora
+      Proporciona un listado detallado de hallazgos.
+    allowed_tools:
+      - Read
+      - Glob
+      - Grep
+      - Bash
+    max_turns: 10
+
+  - name: prioritize
+    prompt: |
+      De los hallazgos anteriores, prioriza los issues por severidad (crítico, alto, medio, bajo).
+      Para cada uno indica el archivo y línea afectada.
+      Resultado previo: {{previous_result}}
+    continue_session: true
+    max_turns: 5
+
+  - name: summarize
+    prompt: |
+      Genera un resumen ejecutivo de la revisión de código con:
+      1. Estado general del código
+      2. Top 5 issues más importantes
+      3. Recomendaciones de acción inmediata
+      Hallazgos priorizados: {{previous_result}}
+    continue_session: true
+    max_turns: 3

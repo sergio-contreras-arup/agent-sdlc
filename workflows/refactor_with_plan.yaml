@@ -1,0 +1,55 @@
+name: refactor-with-plan
+description: "Planifica, ejecuta y verifica un refactoring"
+variables:
+  target_file: ""
+  refactor_goal: "Mejorar legibilidad y mantenibilidad"
+defaults:
+  model: sonnet
+  dangerously_skip_permissions: true
+steps:
+  - name: plan
+    prompt: |
+      Analiza {{target_file}} y crea un plan de refactoring para: {{refactor_goal}}.
+      El plan debe incluir:
+      1. Estado actual del código
+      2. Cambios propuestos (sin ejecutarlos aún)
+      3. Riesgos potenciales
+      4. Orden de ejecución recomendado
+    allowed_tools:
+      - Read
+      - Glob
+      - Grep
+    max_turns: 8
+
+  - name: execute
+    prompt: |
+      Ejecuta el siguiente plan de refactoring:
+      {{previous_result}}
+
+      Aplica los cambios paso a paso. Después de cada cambio, verifica que no se rompa nada.
+    allowed_tools:
+      - Read
+      - Edit
+      - Write
+      - Glob
+      - Grep
+      - Bash
+    continue_session: true
+    max_turns: 20
+    on_error: continue
+
+  - name: verify
+    prompt: |
+      Verifica que el refactoring se completó correctamente:
+      1. Revisa que los archivos modificados son válidos
+      2. Busca errores de sintaxis o importaciones rotas
+      3. Confirma que se cumplió el objetivo: {{refactor_goal}}
+
+      Resumen del refactoring: {{step_execute_result}}
+    allowed_tools:
+      - Read
+      - Glob
+      - Grep
+      - Bash
+    continue_session: true
+    max_turns: 5
